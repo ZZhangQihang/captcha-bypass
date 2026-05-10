@@ -21,6 +21,10 @@ DOCKER_MODE = os.getenv("DOCKERMODE", "false").lower() == "true"
 
 SERVER_PORT = int(os.getenv("SERVER_PORT", 8000))
 
+# Module-level logging flag. Also usable when launched via `uvicorn server:app`
+# (i.e. without going through the __main__ block). Overridden by --nolog below.
+LOG_ENABLED = os.getenv("LOG", "true").lower() != "false"
+
 # Chromium options arguments
 arguments = [
     # "--remote-debugging-port=9222",  # Add this line for remote debugging
@@ -195,14 +199,22 @@ def bypass_cloudflare(url: str, retries: int, log: bool, proxy: str = None) -> C
 async def get_cookies(url: str, retries: int = 5, proxy: str = None):
     if not is_safe_url(url):
         raise HTTPException(status_code=400, detail="Invalid URL")
+    driver = None
     try:
-        driver = bypass_cloudflare(url, retries, log, proxy)
+        driver = bypass_cloudflare(url, retries, LOG_ENABLED, proxy)
         cookies = {cookie.get("name", ""): cookie.get("value", " ") for cookie in driver.cookies()}
         user_agent = driver.user_agent
-        driver.quit()
         return CookieResponse(cookies=cookies, user_agent=user_agent)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if driver is not None:
+            try:
+                driver.quit()
+            except Exception:
+                pass
 
 
 # Endpoint to get HTML content and cookies
@@ -210,17 +222,25 @@ async def get_cookies(url: str, retries: int = 5, proxy: str = None):
 async def get_html(url: str, retries: int = 5, proxy: str = None):
     if not is_safe_url(url):
         raise HTTPException(status_code=400, detail="Invalid URL")
+    driver = None
     try:
-        driver = bypass_cloudflare(url, retries, log, proxy)
+        driver = bypass_cloudflare(url, retries, LOG_ENABLED, proxy)
         html = driver.html
         cookies_json = {cookie.get("name", ""): cookie.get("value", " ") for cookie in driver.cookies()}
         response = Response(content=html, media_type="text/html")
         response.headers["cookies"] = json.dumps(cookies_json)
         response.headers["user_agent"] = driver.user_agent
-        driver.quit()
         return response
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if driver is not None:
+            try:
+                driver.quit()
+            except Exception:
+                pass
 
 
 # Main entry point
@@ -243,8 +263,8 @@ if __name__ == "__main__":
         atexit.register(cleanup_display)
     
     if args.nolog:
-        log = False
+        LOG_ENABLED = False
     else:
-        log = True
+        LOG_ENABLED = True
 
     uvicorn.run(app, host="0.0.0.0", port=SERVER_PORT)
